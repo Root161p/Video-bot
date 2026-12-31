@@ -9,6 +9,9 @@ concurrency:
   group: video-bot
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -29,4 +32,5 @@ jobs:
           API_HASH: ${{ secrets.API_HASH }}
           OWNER_ID: ${{ secrets.OWNER_ID }}
           RUN_SECONDS: "21000"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python bot.py
