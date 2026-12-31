@@ -13,6 +13,8 @@ import json
 import os
 import shutil
 import subprocess
+import json
+import urllib.request
 import sys
 import tempfile
 import time
@@ -223,6 +225,32 @@ async def download_parallel(client, event, dst: Path, on_progress) -> None:
         os.close(fd)
 
 
+def upload_download_link(path: Path) -> str | None:
+    """Upload the result as a GitHub Release asset and return a direct link."""
+    token = os.environ.get("GITHUB_TOKEN", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not token or not repo:
+        return None
+    tag = "video-" + time.strftime("%Y%m%d-%H%M%S")
+    headers = {"Authorization": f"Bearer {token}",
+               "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    body = json.dumps({"tag_name": tag, "name": tag,
+                       "body": "Processed video"}).encode()
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/releases", data=body,
+        headers={**headers, "Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        release = json.load(resp)
+    upload_url = release["upload_url"].split("{")[0]
+    req = urllib.request.Request(
+        f"{upload_url}?name={path.name}", data=path.read_bytes(),
+        headers={**headers, "Content-Type": "video/mp4"}, method="POST")
+    with urllib.request.urlopen(req, timeout=3600) as resp:
+        asset = json.load(resp)
+    return asset["browser_download_url"]
+
+
 async def process(client, event, status) -> None:
     tmp = Path(tempfile.mkdtemp(dir=WORK))
     last_edit = 0.0
@@ -273,6 +301,14 @@ async def process(client, event, status) -> None:
             progress_callback=lambda done, total: asyncio.create_task(
                 edit(f"⬆️ ارسال: {done / total * 100:.0f}%")),
         )
+        try:
+            link = await asyncio.to_thread(upload_download_link, dst)
+        except Exception:
+            link = None
+        if link:
+            await client.send_message(
+                event.chat_id,
+                f"🔗 لینک دانلود مستقیم (برای ADM):\n{link}")
         await status.delete()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
