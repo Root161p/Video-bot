@@ -194,6 +194,35 @@ async def main() -> None:
         await client.run_until_disconnected()
 
 
+async def download_parallel(client, event, dst: Path, on_progress) -> None:
+    """Download with several MTProto streams at once; much faster for big files."""
+    size = event.file.size or 0
+    chunk = 524288
+    workers = 8 if size > 20_000_000 else 1
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.ftruncate(fd, size)
+    done = 0
+    lock = asyncio.Lock()
+
+    async def worker(index: int) -> None:
+        nonlocal done
+        pos = index * chunk
+        async for data in client.iter_download(
+                event.message.media, offset=pos, stride=workers * chunk,
+                chunk_size=chunk, request_size=chunk, file_size=size):
+            os.pwrite(fd, data, pos)
+            pos += workers * chunk
+            async with lock:
+                done += len(data)
+                current = done
+            await on_progress(current, size)
+
+    try:
+        await asyncio.gather(*(worker(i) for i in range(workers)))
+    finally:
+        os.close(fd)
+
+
 async def process(client, event, status) -> None:
     tmp = Path(tempfile.mkdtemp(dir=WORK))
     last_edit = 0.0
@@ -209,14 +238,14 @@ async def process(client, event, status) -> None:
                 pass
 
     try:
-        src = tmp / "input"
-        await client.download_media(
-            event.message, file=str(src),
-            progress_callback=lambda done, total: asyncio.create_task(
-                edit(f"⬇️ دانلود: {done / total * 100:.0f}% "
-                     f"({human(done)} از {human(total)})")),
-        )
-        src = next(tmp.iterdir())
+        src = tmp / "input.mp4"
+        await download_parallel(
+            client, event, src,
+            lambda done, total: edit(
+                f"⬇️ دانلود: {done / total * 100:.0f}% "
+                f"({human(done)} از {human(total)})"))
+        if src.stat().st_size != (event.file.size or src.stat().st_size):
+            raise RuntimeError("دانلود کامل نشد")
         info = probe(src)
         w, h = target_size(info["width"], info["height"])
         await edit(
@@ -237,7 +266,7 @@ async def process(client, event, status) -> None:
                 f"مدت: {info['duration'] / 60:.1f} ← {out_info['duration'] / 60:.1f} دقیقه\n"
                 f"ابعاد: {w}×{h}، سرعت دو برابر"
             ),
-            supports_streaming=True,
+            supports_streaming=True, part_size_kb=512,
             attributes=[DocumentAttributeVideo(
                 duration=int(out_info["duration"]), w=w, h=h,
                 supports_streaming=True)],
